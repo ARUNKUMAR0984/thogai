@@ -1,0 +1,852 @@
+import 'package:flutter/material.dart';
+import 'package:fl_chart/fl_chart.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+import 'package:thogai/models/transaction_model.dart';
+import 'package:thogai/models/budget_model.dart';
+import 'package:thogai/models/category_model.dart';
+import 'package:thogai/repository/transaction_repository.dart';
+import 'package:thogai/repository/budget_repository.dart';
+import 'package:thogai/repository/category_repository.dart';
+
+class AnalyticsScreen extends StatefulWidget {
+  const AnalyticsScreen({Key? key}) : super(key: key);
+
+  @override
+  State<AnalyticsScreen> createState() => _AnalyticsScreenState();
+}
+
+class _AnalyticsScreenState extends State<AnalyticsScreen> {
+  late final TransactionRepository _transactionRepo;
+  late final BudgetRepository _budgetRepo;
+  late final CategoryRepository _categoryRepo;
+
+  List<TransactionModel> _transactions = [];
+  List<CategoryModel> _categories = [];
+
+  final List<Color> _colorPalette = [
+    Color(0xFF6366F1), // Indigo
+    Color(0xFFEC4899), // Pink
+    Color(0xFF8B5CF6), // Purple
+    Color(0xFF10B981), // Emerald
+    Color(0xFFF59E0B), // Amber
+    Color(0xFF06B6D4), // Cyan
+    Color(0xFFEF4444), // Red
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _transactionRepo = TransactionRepository();
+    _budgetRepo = BudgetRepository();
+    _categoryRepo = CategoryRepository();
+    _loadData();
+  }
+
+  void _loadData() {
+    _transactions = _transactionRepo.getTransactions();
+    _categories = _categoryRepo.getCategories();
+    setState(() {});
+  }
+
+  String _formatCurrency(double amount) {
+    final format = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+    return format.format(amount);
+  }
+
+  double get totalIncome => _transactions.where((t) => !t.isExpense).fold(0.0, (s, t) => s + t.amount);
+  double get totalExpense => _transactions.where((t) => t.isExpense).fold(0.0, (s, t) => s + t.amount);
+  double get totalSavings => totalIncome - totalExpense;
+
+  Map<String, double> get categoryWiseExpenses {
+    final Map<String, double> map = {};
+    for (final t in _transactions.where((t) => t.isExpense)) {
+      map[t.category] = (map[t.category] ?? 0) + t.amount;
+    }
+    return map;
+  }
+
+  double get thisMonthSpending {
+    final now = DateTime.now();
+    return _transactions
+        .where((t) => t.isExpense && t.date.month == now.month && t.date.year == now.year)
+        .fold(0.0, (s, t) => s + t.amount);
+  }
+
+  double get lastMonthSpending {
+    final now = DateTime.now();
+    final lastMonth = DateTime(now.year, now.month - 1);
+    return _transactions
+        .where((t) => t.isExpense && t.date.month == lastMonth.month && t.date.year == lastMonth.year)
+        .fold(0.0, (s, t) => s + t.amount);
+  }
+
+  double get averageDailySpending {
+    final now = DateTime.now();
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    return thisMonthSpending / now.day;
+  }
+
+  String get topSpendingCategory {
+    if (categoryWiseExpenses.isEmpty) return 'None';
+    return categoryWiseExpenses.entries.reduce((a, b) => a.value > b.value ? a : b).key;
+  }
+
+  double get savingsRate {
+    if (totalIncome == 0) return 0;
+    return (totalSavings / totalIncome) * 100;
+  }
+
+  List<BarChartGroupData> _buildMonthlyTrendData() {
+    final now = DateTime.now();
+    final months = List.generate(6, (i) => DateTime(now.year, now.month - (5 - i)));
+
+    int x = 0;
+    return months.map((m) {
+      final income = _transactions
+          .where((t) => !t.isExpense && t.date.month == m.month && t.date.year == m.year)
+          .fold(0.0, (s, t) => s + t.amount);
+      final expense = _transactions
+          .where((t) => t.isExpense && t.date.month == m.month && t.date.year == m.year)
+          .fold(0.0, (s, t) => s + t.amount);
+
+      return BarChartGroupData(
+        x: x++,
+        barRods: [
+          BarChartRodData(
+            toY: income,
+            color: Color(0xFF10B981),
+            width: 12,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          BarChartRodData(
+            toY: expense,
+            color: Color(0xFFEF4444),
+            width: 12,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+      );
+    }).toList();
+  }
+
+  Widget _buildInsightCards() {
+    return Column(
+      children: [
+        _buildMonthlyComparisonCard(),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(child: _buildInsightCard(
+              'Avg Daily Spend',
+              _formatCurrency(averageDailySpending),
+              Icons.calendar_today_rounded,
+              Color(0xFF8B5CF6),
+            )),
+            const SizedBox(width: 12),
+            Expanded(child: _buildInsightCard(
+              'Savings Rate',
+              '${savingsRate.toStringAsFixed(1)}%',
+              Icons.trending_up_rounded,
+              savingsRate >= 20 ? Color(0xFF10B981) : Color(0xFFF59E0B),
+            )),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _buildTopCategoryCard(),
+      ],
+    );
+  }
+
+  Widget _buildMonthlyComparisonCard() {
+    final change = thisMonthSpending - lastMonthSpending;
+    final changePercent = lastMonthSpending != 0 ? (change / lastMonthSpending) * 100 : 0;
+    final isIncrease = change > 0;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: isIncrease 
+            ? [Color(0xFFFEE2E2), Color(0xFFFECDD3)]
+            : [Color(0xFFD1FAE5), Color(0xFFA7F3D0)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: (isIncrease ? Color(0xFFEF4444) : Color(0xFF10B981)).withOpacity(0.1),
+            blurRadius: 10,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.9),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  isIncrease ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
+                  color: isIncrease ? Color(0xFFEF4444) : Color(0xFF10B981),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Monthly Comparison',
+                      style: GoogleFonts.urbanist(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.black87,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${isIncrease ? '+' : ''}${changePercent.toStringAsFixed(1)}% vs last month',
+                      style: GoogleFonts.urbanist(
+                        fontSize: 12,
+                        color: Colors.black54,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'This Month',
+                    style: GoogleFonts.urbanist(fontSize: 12, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _formatCurrency(thisMonthSpending),
+                    style: GoogleFonts.urbanist(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                    ),
+                  ),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'Last Month',
+                    style: GoogleFonts.urbanist(fontSize: 12, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _formatCurrency(lastMonthSpending),
+                    style: GoogleFonts.urbanist(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black54,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInsightCard(String label, String value, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.2), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, color: color, size: 20),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            label,
+            style: GoogleFonts.urbanist(
+              fontSize: 12,
+              color: Colors.black54,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: GoogleFonts.urbanist(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: Colors.black87,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopCategoryCard() {
+    if (categoryWiseExpenses.isEmpty) return SizedBox.shrink();
+    
+    final topCategory = categoryWiseExpenses.entries.reduce((a, b) => a.value > b.value ? a : b);
+    final percentage = (topCategory.value / totalExpense) * 100;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Color(0xFF6366F1).withOpacity(0.1),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(Icons.star_rounded, color: Color(0xFF6366F1), size: 24),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Top Spending Category',
+                  style: GoogleFonts.urbanist(
+                    fontSize: 12,
+                    color: Colors.black54,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  topCategory.key,
+                  style: GoogleFonts.urbanist(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black87,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                _formatCurrency(topCategory.value),
+                style: GoogleFonts.urbanist(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF6366F1),
+                ),
+              ),
+              Text(
+                '${percentage.toStringAsFixed(0)}% of total',
+                style: GoogleFonts.urbanist(
+                  fontSize: 11,
+                  color: Colors.black54,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFinancialOverview() {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [Color(0xFF6366F1), Color(0xFF8B5CF6)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0xFF6366F1).withOpacity(0.3),
+            blurRadius: 12,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _buildOverviewItem('Income', totalIncome, Icons.arrow_downward_rounded),
+              Container(width: 1, height: 40, color: Colors.white24),
+              _buildOverviewItem('Expenses', totalExpense, Icons.arrow_upward_rounded),
+              Container(width: 1, height: 40, color: Colors.white24),
+              _buildOverviewItem('Balance', totalSavings, Icons.account_balance_wallet_rounded),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOverviewItem(String label, double amount, IconData icon) {
+    return Expanded(
+      child: Column(
+        children: [
+          Icon(icon, color: Colors.white70, size: 20),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            style: GoogleFonts.urbanist(
+              color: Colors.white70,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _formatCurrency(amount),
+            style: GoogleFonts.urbanist(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCategoryBreakdown() {
+    if (categoryWiseExpenses.isEmpty) return SizedBox.shrink();
+
+    final total = categoryWiseExpenses.values.fold(0.0, (s, v) => s + v);
+    int colorIndex = 0;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Spending by Category',
+            style: GoogleFonts.urbanist(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: Colors.black87,
+            ),
+          ),
+          const SizedBox(height: 16),
+          ...categoryWiseExpenses.entries.map((e) {
+            final color = _colorPalette[colorIndex % _colorPalette.length];
+            colorIndex++;
+            final percent = (e.value / total) * 100;
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            e.key,
+                            style: GoogleFonts.urbanist(
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        _formatCurrency(e.value),
+                        style: GoogleFonts.urbanist(
+                          fontWeight: FontWeight.bold,
+                          color: color,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: percent / 100,
+                      backgroundColor: Colors.grey[200],
+                      valueColor: AlwaysStoppedAnimation(color),
+                      minHeight: 6,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }).toList(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBudgetCard(BudgetModel? budget, double usedPercent, double remaining) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Budget Status',
+            style: GoogleFonts.urbanist(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: Colors.black87,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              SizedBox(
+                height: 120,
+                width: 120,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox(
+                      height: 120,
+                      width: 120,
+                      child: CircularProgressIndicator(
+                        value: (usedPercent / 100).clamp(0.0, 1.0),
+                        strokeWidth: 12,
+                        backgroundColor: Colors.grey[100],
+                        valueColor: AlwaysStoppedAnimation(
+                          usedPercent >= 90
+                              ? Color(0xFFEF4444)
+                              : usedPercent >= 70
+                                  ? Color(0xFFF59E0B)
+                                  : Color(0xFF10B981),
+                        ),
+                      ),
+                    ),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '${usedPercent.toStringAsFixed(0)}%',
+                          style: GoogleFonts.urbanist(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black87,
+                          ),
+                        ),
+                        Text(
+                          'used',
+                          style: GoogleFonts.urbanist(
+                            fontSize: 12,
+                            color: Colors.black54,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Remaining',
+                      style: GoogleFonts.urbanist(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.black54,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _formatCurrency(remaining),
+                      style: GoogleFonts.urbanist(
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black87,
+                      ),
+                    ),
+                    if (budget != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Color(0xFF6366F1).withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Budget: ${_formatCurrency(budget.monthlyGoal)}',
+                          style: GoogleFonts.urbanist(
+                            color: Color(0xFF6366F1),
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChartCard(List<BarChartGroupData> barGroups) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '6-Month Trend',
+                  style: GoogleFonts.urbanist(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black87,
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  _buildLegendItem('Income', Color(0xFF10B981)),
+                  const SizedBox(width: 12),
+                  _buildLegendItem('Expense', Color(0xFFEF4444)),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 240,
+            child: BarChart(
+              BarChartData(
+                alignment: BarChartAlignment.spaceAround,
+                maxY: (barGroups
+                            .map((g) => g.barRods.map((r) => r.toY).reduce((a, b) => a > b ? a : b))
+                            .fold(0.0, (s, v) => s > v ? s : v) *
+                        1.2)
+                    .clamp(10.0, double.infinity),
+                barGroups: barGroups,
+                gridData: FlGridData(
+                  show: true,
+                  drawVerticalLine: false,
+                  horizontalInterval: 5000,
+                  getDrawingHorizontalLine: (value) {
+                    return FlLine(
+                      color: Colors.grey[200]!,
+                      strokeWidth: 1,
+                    );
+                  },
+                ),
+                borderData: FlBorderData(show: false),
+                titlesData: FlTitlesData(
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      getTitlesWidget: (value, meta) {
+                        final now = DateTime.now();
+                        final months = List.generate(
+                          6,
+                          (i) => DateTime(now.year, now.month - (5 - i)),
+                        );
+                        final idx = value.toInt();
+                        if (idx >= 0 && idx < months.length) {
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              DateFormat('MMM').format(months[idx]),
+                              style: GoogleFonts.urbanist(
+                                fontSize: 11,
+                                color: Colors.black54,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          );
+                        }
+                        return Text('');
+                      },
+                    ),
+                  ),
+                  leftTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLegendItem(String label, Color color) {
+    return Row(
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: GoogleFonts.urbanist(
+            fontSize: 11,
+            color: Colors.black54,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final budget = _budgetRepo.getBudget();
+    final usedPercent = _budgetRepo.getBudgetPercentage();
+    final remaining = _budgetRepo.getRemainingBudget();
+    final barGroups = _buildMonthlyTrendData();
+
+    return Scaffold(
+      backgroundColor: Color(0xFFF9FAFB),
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        title: Text(
+          'Financial Analytics',
+          style: GoogleFonts.urbanist(
+            fontWeight: FontWeight.bold,
+            color: Colors.black87,
+          ),
+        ),
+        centerTitle: true,
+      ),
+      body: RefreshIndicator(
+        onRefresh: () async => _loadData(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildFinancialOverview(),
+              const SizedBox(height: 16),
+              _buildInsightCards(),
+              const SizedBox(height: 16),
+              _buildBudgetCard(budget, usedPercent, remaining),
+              const SizedBox(height: 16),
+              _buildChartCard(barGroups),
+              const SizedBox(height: 16),
+              _buildCategoryBreakdown(),
+              const SizedBox(height: 20),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
